@@ -2,6 +2,9 @@
 #import <AVFoundation/AVFoundation.h>
 #import <objc/runtime.h>
 #import <math.h>
+#import <QuartzCore/QuartzCore.h>
+
+static float VPLastEffective = NAN;
 
 static char VPLabelKey;
 static char VPValueKey;
@@ -30,7 +33,7 @@ static void VPRefresh(UIViewController *controller) {
     UIView *host = controller.view;
     if (CGRectIsEmpty(host.bounds)) return;
     NSNumber *actual = objc_getAssociatedObject(controller, &VPValueKey);
-    float volume = actual ? actual.floatValue : [AVAudioSession sharedInstance].outputVolume;
+    float volume = isfinite(VPLastEffective) ? VPLastEffective : (actual ? actual.floatValue : [AVAudioSession sharedInstance].outputVolume);
     if (!isfinite(volume)) return;
     NSInteger percent = lroundf(fminf(1.f, fmaxf(0.f, volume)) * 100.f);
     UILabel *label = objc_getAssociatedObject(controller, &VPLabelKey);
@@ -141,226 +144,114 @@ static void VPInstall(void) {
 }
 
 
-#import <stdlib.h>
+// iOS 17.0 trace confirms both relative and absolute hardware paths.
+@interface SBVolumeControl : NSObject
+- (float)_effectiveVolume;
+@end
 
-#import <string.h>
+static __thread int VPDirection;
+static __thread unsigned VPRelativeDepth;
+static __thread unsigned VPButtonDepth;
+static int VPPendingDirection = 0;
+static CFTimeInterval VPPendingUntil = 0;
 
-// Trace native calls without changing volume behavior.
-static void VPTrace(NSString *name, double value) {
-    static NSUInteger count = 0;
-    @synchronized ([NSProcessInfo processInfo]) {
-        if (count++ >= 500) return;
-        NSString *path = @"/var/mobile/Media/VolumePercent-trace.txt";
-        NSString *line = [NSString stringWithFormat:@"%@ %@ %.6f media=%.6f\n", [NSDate date], name, value, [AVAudioSession sharedInstance].outputVolume];
-        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:path];
-        if (file) {
-            [file seekToEndOfFile];
-            [file writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
-            [file closeFile];
-        }
+static float VPClamp(float v) { return fminf(1.f, fmaxf(0.f, v)); }
+
+%group VPButtonSteps
+%hook SBVolumeHardwareButtonActions
+- (void)volumeIncreasePressDownWithModifiers:(long long)modifiers {
+    int prior = VPDirection;
+    VPDirection = 1;
+    VPButtonDepth++;
+    VPPendingDirection = 1;
+    VPPendingUntil = CACurrentMediaTime() + 0.4;
+    %orig;
+    VPButtonDepth--;
+    VPDirection = prior;
+}
+- (void)volumeDecreasePressDownWithModifiers:(long long)modifiers {
+    int prior = VPDirection;
+    VPDirection = -1;
+    VPButtonDepth++;
+    VPPendingDirection = -1;
+    VPPendingUntil = CACurrentMediaTime() + 0.4;
+    %orig;
+    VPButtonDepth--;
+    VPDirection = prior;
+}
+%end
+%end
+
+%group VPVolumeSteps
+%hook SBVolumeControl
+- (void)changeVolumeByDelta:(float)delta {
+    BOOL standard = isfinite(delta) && fabsf(fabsf(delta) - 0.0625f) < 0.001f;
+    if (standard) {
+        VPPendingDirection = 0;
+        VPRelativeDepth++;
+        %orig(copysignf(0.05f, delta));
+        VPRelativeDepth--;
+    } else {
+        %orig;
     }
 }
+- (void)setActiveCategoryVolume:(float)value {
+    float current = [self _effectiveVolume];
+    int direction = VPButtonDepth ? VPDirection : (CACurrentMediaTime() <= VPPendingUntil ? VPPendingDirection : 0);
+    float diff = value - current;
+    if (!VPRelativeDepth && direction && isfinite(current) && isfinite(value) &&
+        diff * direction > 0.0001f && fabsf(diff) <= 0.075f) {
+        value = VPClamp(current + direction * 0.05f);
+        VPPendingDirection = 0;
+    }
+    %orig(value);
+}
+- (void)_updateEffectiveVolume:(float)value {
+    if (isfinite(value)) VPLastEffective = VPClamp(value);
+    %orig;
+}
+- (void)_presentVolumeHUDWithVolume:(float)value {
+    if (isfinite(value)) VPLastEffective = VPClamp(value);
+    %orig;
+}
+%end
+%end
 
-static BOOL VPTraceMatch(NSString *cls, NSString *sel, const char *args, char ret) {
-    Method m = class_getInstanceMethod(NSClassFromString(cls), NSSelectorFromString(sel));
-    if (!m || method_getNumberOfArguments(m) != 2 + strlen(args)) return NO;
-    char buf[32] = {0};
+static BOOL VPMethod(Class cls, SEL sel, char ret, char arg) {
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != (arg ? 3 : 2)) return NO;
+    char buf[16] = {0};
     method_getReturnType(m, buf, sizeof(buf));
     if (buf[0] != ret) return NO;
-    for (unsigned i = 0; i < strlen(args); i++) {
-        method_getArgumentType(m, i+2, buf, sizeof(buf));
-        if (buf[0] != args[i]) return NO;
+    if (arg) {
+        method_getArgumentType(m, 2, buf, sizeof(buf));
+        if (buf[0] != arg) return NO;
     }
     return YES;
 }
 
-%group Trace0
-%hook SBVolumeControl
-- (void)changeVolumeByDelta:(float)value {
-    VPTrace(@"SBVolumeControl changeVolumeByDelta:", value);
-    %orig;
+static void VPInstallSteps(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class control = NSClassFromString(@"SBVolumeControl");
+    Class buttons = NSClassFromString(@"SBVolumeHardwareButtonActions");
+    if (!VPMethod(control, @selector(_effectiveVolume), 'f', 0) ||
+        !VPMethod(control, @selector(changeVolumeByDelta:), 'v', 'f') ||
+        !VPMethod(control, @selector(setActiveCategoryVolume:), 'v', 'f') ||
+        !VPMethod(control, @selector(_updateEffectiveVolume:), 'v', 'f') ||
+        !VPMethod(control, @selector(_presentVolumeHUDWithVolume:), 'v', 'f') ||
+        !VPMethod(buttons, @selector(volumeIncreasePressDownWithModifiers:), 'v', 'q') ||
+        !VPMethod(buttons, @selector(volumeDecreasePressDownWithModifiers:), 'v', 'q')) return;
+    %init(VPVolumeSteps);
+    %init(VPButtonSteps);
+    installed = YES;
 }
-%end
-%end
-
-%group Trace1
-%hook MRUHardwareVolumeDataSource
-- (void)changeVolumeBy:(double)value {
-    VPTrace(@"MRUHardwareVolumeDataSource changeVolumeBy:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace2
-%hook MPVolumeHardwareButtonController
-- (void)_changeVolumeBy:(double)value {
-    VPTrace(@"MPVolumeHardwareButtonController _changeVolumeBy:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace3
-%hook SBVolumeControl
-- (void)increaseVolume {
-    VPTrace(@"SBVolumeControl increaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace4
-%hook SBVolumeControl
-- (void)decreaseVolume {
-    VPTrace(@"SBVolumeControl decreaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace5
-%hook MRUHardwareVolumeDataSource
-- (void)increaseVolume {
-    VPTrace(@"MRUHardwareVolumeDataSource increaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace6
-%hook MRUHardwareVolumeDataSource
-- (void)decreaseVolume {
-    VPTrace(@"MRUHardwareVolumeDataSource decreaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace7
-%hook MPVolumeHardwareButtonController
-- (void)increaseVolume {
-    VPTrace(@"MPVolumeHardwareButtonController increaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace8
-%hook MPVolumeHardwareButtonController
-- (void)decreaseVolume {
-    VPTrace(@"MPVolumeHardwareButtonController decreaseVolume", 0);
-    %orig;
-}
-%end
-%end
-
-%group Trace9
-%hook MPVolumeController
-- (void)adjustVolumeValue:(float)value {
-    VPTrace(@"MPVolumeController adjustVolumeValue:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace10
-%hook MPVolumeControllerSystemDataSource
-- (void)adjustVolumeValue:(float)value {
-    VPTrace(@"MPVolumeControllerSystemDataSource adjustVolumeValue:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace11
-%hook SBVolumeControl
-- (void)setActiveCategoryVolume:(float)value {
-    VPTrace(@"SBVolumeControl setActiveCategoryVolume:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace12
-%hook SBVolumeControl
-- (void)_presentVolumeHUDWithVolume:(float)value {
-    VPTrace(@"SBVolumeControl _presentVolumeHUDWithVolume:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace13
-%hook SBVolumeHardwareButtonActions
-- (void)volumeIncreasePressDownWithModifiers:(long long)value {
-    VPTrace(@"SBVolumeHardwareButtonActions volumeIncreasePressDownWithModifiers:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace14
-%hook SBVolumeHardwareButtonActions
-- (void)volumeDecreasePressDownWithModifiers:(long long)value {
-    VPTrace(@"SBVolumeHardwareButtonActions volumeDecreasePressDownWithModifiers:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace15
-%hook MPVolumeControllerSystemDataSource
-- (void)setVolume:(float)value {
-    VPTrace(@"MPVolumeControllerSystemDataSource setVolume:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace16
-%hook AVSystemVolumeController
-- (void)setVolume:(float)value {
-    VPTrace(@"AVSystemVolumeController setVolume:", value);
-    %orig;
-}
-%end
-%end
-
-%group Trace17
-%hook SBVolumeControl
-- (void)_updateEffectiveVolume:(float)value {
-    VPTrace(@"SBVolumeControl _updateEffectiveVolume:", value);
-    %orig;
-}
-%end
-%end
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            VPInstall();
-            [@"VolumePercent beta12 trace\n" writeToFile:@"/var/mobile/Media/VolumePercent-trace.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
-    if (VPTraceMatch(@"SBVolumeControl", @"changeVolumeByDelta:", "f", 'v')) { %init(Trace0); VPTrace(@"installed SBVolumeControl changeVolumeByDelta:", 0); }
-    if (VPTraceMatch(@"MRUHardwareVolumeDataSource", @"changeVolumeBy:", "d", 'v')) { %init(Trace1); VPTrace(@"installed MRUHardwareVolumeDataSource changeVolumeBy:", 0); }
-    if (VPTraceMatch(@"MPVolumeHardwareButtonController", @"_changeVolumeBy:", "d", 'v')) { %init(Trace2); VPTrace(@"installed MPVolumeHardwareButtonController _changeVolumeBy:", 0); }
-    if (VPTraceMatch(@"SBVolumeControl", @"increaseVolume", "", 'v')) { %init(Trace3); VPTrace(@"installed SBVolumeControl increaseVolume", 0); }
-    if (VPTraceMatch(@"SBVolumeControl", @"decreaseVolume", "", 'v')) { %init(Trace4); VPTrace(@"installed SBVolumeControl decreaseVolume", 0); }
-    if (VPTraceMatch(@"MRUHardwareVolumeDataSource", @"increaseVolume", "", 'v')) { %init(Trace5); VPTrace(@"installed MRUHardwareVolumeDataSource increaseVolume", 0); }
-    if (VPTraceMatch(@"MRUHardwareVolumeDataSource", @"decreaseVolume", "", 'v')) { %init(Trace6); VPTrace(@"installed MRUHardwareVolumeDataSource decreaseVolume", 0); }
-    if (VPTraceMatch(@"MPVolumeHardwareButtonController", @"increaseVolume", "", 'v')) { %init(Trace7); VPTrace(@"installed MPVolumeHardwareButtonController increaseVolume", 0); }
-    if (VPTraceMatch(@"MPVolumeHardwareButtonController", @"decreaseVolume", "", 'v')) { %init(Trace8); VPTrace(@"installed MPVolumeHardwareButtonController decreaseVolume", 0); }
-    if (VPTraceMatch(@"MPVolumeController", @"adjustVolumeValue:", "f", 'v')) { %init(Trace9); VPTrace(@"installed MPVolumeController adjustVolumeValue:", 0); }
-    if (VPTraceMatch(@"MPVolumeControllerSystemDataSource", @"adjustVolumeValue:", "f", 'v')) { %init(Trace10); VPTrace(@"installed MPVolumeControllerSystemDataSource adjustVolumeValue:", 0); }
-    if (VPTraceMatch(@"SBVolumeControl", @"setActiveCategoryVolume:", "f", 'v')) { %init(Trace11); VPTrace(@"installed SBVolumeControl setActiveCategoryVolume:", 0); }
-    if (VPTraceMatch(@"SBVolumeControl", @"_presentVolumeHUDWithVolume:", "f", 'v')) { %init(Trace12); VPTrace(@"installed SBVolumeControl _presentVolumeHUDWithVolume:", 0); }
-    if (VPTraceMatch(@"SBVolumeHardwareButtonActions", @"volumeIncreasePressDownWithModifiers:", "q", 'v')) { %init(Trace13); VPTrace(@"installed SBVolumeHardwareButtonActions volumeIncreasePressDownWithModifiers:", 0); }
-    if (VPTraceMatch(@"SBVolumeHardwareButtonActions", @"volumeDecreasePressDownWithModifiers:", "q", 'v')) { %init(Trace14); VPTrace(@"installed SBVolumeHardwareButtonActions volumeDecreasePressDownWithModifiers:", 0); }
-    if (VPTraceMatch(@"MPVolumeControllerSystemDataSource", @"setVolume:", "f", 'v')) { %init(Trace15); VPTrace(@"installed MPVolumeControllerSystemDataSource setVolume:", 0); }
-    if (VPTraceMatch(@"AVSystemVolumeController", @"setVolume:", "f", 'v')) { %init(Trace16); VPTrace(@"installed AVSystemVolumeController setVolume:", 0); }
-    if (VPTraceMatch(@"SBVolumeControl", @"_updateEffectiveVolume:", "f", 'v')) { %init(Trace17); VPTrace(@"installed SBVolumeControl _updateEffectiveVolume:", 0); }
-        });
+        VPInstallSteps();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
     });
 }
