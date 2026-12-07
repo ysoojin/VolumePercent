@@ -1,0 +1,10 @@
+Package: com.ysoojin.volumepercent
+Name: VolumePercent
+Version: 1.0.0~beta1
+Architecture: iphoneos-arm64e
+Description: Experimental media volume percentage for the iOS 17 HUD.
+Maintainer: ysoojin
+Author: ysoojin
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 17.0), firmware (<< 18.0)
+Conflicts: com.gilshahar7.volumepercent
