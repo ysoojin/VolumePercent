@@ -161,7 +161,7 @@ static void VPLog(NSString *message) {
     static unsigned count = 0;
     @synchronized ([NSProcessInfo processInfo]) {
         if (count++ >= 300) return;
-        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:@"/var/mobile/Media/VolumePercent-beta14.txt"];
+        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:@"/var/mobile/Media/VolumePercent-beta15.txt"];
         if (file) {
             [file seekToEndOfFile];
             [file writeData:[[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
@@ -211,7 +211,7 @@ static void VPLog(NSString *message) {
     float diff = value - current;
     float target = value;
     if (!VPInsideSetter && direction && isfinite(current) && isfinite(value) &&
-        diff * direction > 0.0001f && fabsf(diff) <= 0.075f) {
+        diff * direction >= -0.0001f && value >= 0.f && value <= 1.f) {
         target = VPClamp(current + direction * 0.05f);
         VPPendingDirection = 0;
     }
@@ -262,7 +262,7 @@ static void VPInstallSteps(void) {
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [@"VolumePercent beta14\n" writeToFile:@"/var/mobile/Media/VolumePercent-beta14.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+        [@"VolumePercent beta15\n" writeToFile:@"/var/mobile/Media/VolumePercent-beta15.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         VPInstall();
         VPInstallSteps();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
