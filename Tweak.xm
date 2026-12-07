@@ -141,48 +141,140 @@ static void VPInstall(void) {
 }
 
 
-// Preserve Apple's volume change path, HUD, and route/safety handling.
-%group StepFloat
+%group VPDelta0f
 %hook SBVolumeControl
-- (float)volumeStepUp { return 0.05f; }
-- (float)volumeStepDown { return 0.05f; }
+- (float)volumeStepUp {
+    float original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
+}
 %end
 %end
 
-%group StepDouble
+%group VPDelta0d
 %hook SBVolumeControl
-- (double)volumeStepUp { return 0.05; }
-- (double)volumeStepDown { return 0.05; }
+- (double)volumeStepUp {
+    double original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
+}
 %end
 %end
 
-static char VPReturnType(Class cls, SEL sel) {
+%group VPDelta1f
+%hook SBVolumeControl
+- (float)volumeStepDown {
+    float original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
+}
+%end
+%end
+
+%group VPDelta1d
+%hook SBVolumeControl
+- (double)volumeStepDown {
+    double original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
+}
+%end
+%end
+
+%group VPDelta2f
+%hook SBVolumeControl
+- (float)_volumeStepUp:(BOOL)flag {
+    float original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
+}
+%end
+%end
+
+%group VPDelta2d
+%hook SBVolumeControl
+- (double)_volumeStepUp:(BOOL)flag {
+    double original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
+}
+%end
+%end
+
+%group VPDelta3f
+%hook SBVolumeControl
+- (float)_volumeStepDown:(BOOL)flag {
+    float original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
+}
+%end
+%end
+
+%group VPDelta3d
+%hook SBVolumeControl
+- (double)_volumeStepDown:(BOOL)flag {
+    double original = %orig;
+    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
+}
+%end
+%end
+
+static BOOL VPMatchStep(Class cls, SEL sel, char result, BOOL hasArg) {
     Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    if (!m || method_getNumberOfArguments(m) != 2) return 0;
+    if (!m || method_getNumberOfArguments(m) != (hasArg ? 3 : 2)) return NO;
     char type[16] = {0};
     method_getReturnType(m, type, sizeof(type));
-    return type[0];
+    if (type[0] != result) return NO;
+    if (hasArg) {
+        method_getArgumentType(m, 2, type, sizeof(type));
+        if (type[0] != 'B' && type[0] != 'c') return NO;
+    }
+    return YES;
 }
 
 static void VPInstallSteps(void) {
-    static BOOL installed = NO;
-    if (installed) return;
+    static BOOL done[4] = {NO};
     Class cls = NSClassFromString(@"SBVolumeControl");
-    char up = VPReturnType(cls, @selector(volumeStepUp));
-    char down = VPReturnType(cls, @selector(volumeStepDown));
-    if (up == 'f' && down == 'f') {
-        %init(StepFloat);
-        installed = YES;
-    } else if (up == 'd' && down == 'd') {
-        %init(StepDouble);
-        installed = YES;
+    if (!done[0] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepUp"), 'f', NO)) {
+        %init(VPDelta0f);
+        done[0] = YES;
+        NSLog(@"[VolumePercent] hooked volumeStepUp (f)");
     }
-    NSLog(@"[VolumePercent] 5 percent step hooks: %@", installed ? @"installed" : @"unavailable");
+    if (!done[0] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepUp"), 'd', NO)) {
+        %init(VPDelta0d);
+        done[0] = YES;
+        NSLog(@"[VolumePercent] hooked volumeStepUp (d)");
+    }
+    if (!done[1] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepDown"), 'f', NO)) {
+        %init(VPDelta1f);
+        done[1] = YES;
+        NSLog(@"[VolumePercent] hooked volumeStepDown (f)");
+    }
+    if (!done[1] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepDown"), 'd', NO)) {
+        %init(VPDelta1d);
+        done[1] = YES;
+        NSLog(@"[VolumePercent] hooked volumeStepDown (d)");
+    }
+    if (!done[2] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepUp:"), 'f', YES)) {
+        %init(VPDelta2f);
+        done[2] = YES;
+        NSLog(@"[VolumePercent] hooked _volumeStepUp: (f)");
+    }
+    if (!done[2] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepUp:"), 'd', YES)) {
+        %init(VPDelta2d);
+        done[2] = YES;
+        NSLog(@"[VolumePercent] hooked _volumeStepUp: (d)");
+    }
+    if (!done[3] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepDown:"), 'f', YES)) {
+        %init(VPDelta3f);
+        done[3] = YES;
+        NSLog(@"[VolumePercent] hooked _volumeStepDown: (f)");
+    }
+    if (!done[3] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepDown:"), 'd', YES)) {
+        %init(VPDelta3d);
+        done[3] = YES;
+        NSLog(@"[VolumePercent] hooked _volumeStepDown: (d)");
+    }
+    NSLog(@"[VolumePercent] step hooks: %d %d %d %d", done[0], done[1], done[2], done[3]);
 }
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta8 loaded");
+    NSLog(@"[VolumePercent] beta9 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
         VPInstallSteps();
