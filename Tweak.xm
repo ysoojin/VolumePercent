@@ -140,11 +140,52 @@ static void VPInstall(void) {
     NSLog(@"[VolumePercent] HUD hooks installed");
 }
 
+
+// Preserve Apple's volume change path, HUD, and route/safety handling.
+%group StepFloat
+%hook SBVolumeControl
+- (float)volumeStepUp { return 0.05f; }
+- (float)volumeStepDown { return 0.05f; }
+%end
+%end
+
+%group StepDouble
+%hook SBVolumeControl
+- (double)volumeStepUp { return 0.05; }
+- (double)volumeStepDown { return 0.05; }
+%end
+%end
+
+static char VPReturnType(Class cls, SEL sel) {
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 2) return 0;
+    char type[16] = {0};
+    method_getReturnType(m, type, sizeof(type));
+    return type[0];
+}
+
+static void VPInstallSteps(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"SBVolumeControl");
+    char up = VPReturnType(cls, @selector(volumeStepUp));
+    char down = VPReturnType(cls, @selector(volumeStepDown));
+    if (up == 'f' && down == 'f') {
+        %init(StepFloat);
+        installed = YES;
+    } else if (up == 'd' && down == 'd') {
+        %init(StepDouble);
+        installed = YES;
+    }
+    NSLog(@"[VolumePercent] 5 percent step hooks: %@", installed ? @"installed" : @"unavailable");
+}
+
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta7 loaded");
+    NSLog(@"[VolumePercent] beta8 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
+        VPInstallSteps();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
     });
 }
