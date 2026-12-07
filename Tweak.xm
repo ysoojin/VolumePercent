@@ -6,6 +6,25 @@
 static char VPLabelKey;
 static char VPValueKey;
 
+// Find the actual visible vertical pill, not the controller's full-screen view.
+static void VPFindBar(UIView *view, UIWindow *window, UIView **best, CGFloat *bestScore) {
+    if (view.hidden || view.alpha < 0.05 || [view isKindOfClass:UILabel.class]) return;
+    CGRect r = [view convertRect:view.bounds toView:window];
+    CGFloat w = CGRectGetWidth(r), h = CGRectGetHeight(r);
+    if (w >= 18 && w <= 100 && h >= 65 && h >= w * 1.65 &&
+        CGRectIntersectsRect(r, window.bounds) &&
+        CGRectGetMidX(r) < CGRectGetMidX(window.bounds)) {
+        NSString *name = NSStringFromClass(view.class).lowercaseString;
+        CGFloat score = h;
+        if ([name containsString:@"volume"]) score += 200;
+        if ([name containsString:@"slider"] || [name containsString:@"track"]) score += 100;
+        if (view.layer.cornerRadius >= w * 0.2) score += 80;
+        if ([name containsString:@"fill"]) score -= 150;
+        if (score > *bestScore) { *bestScore = score; *best = view; }
+    }
+    for (UIView *child in view.subviews) VPFindBar(child, window, best, bestScore);
+}
+
 static void VPRefresh(UIViewController *controller) {
     if (!controller.isViewLoaded) return;
     UIView *host = controller.view;
@@ -30,9 +49,16 @@ static void VPRefresh(UIViewController *controller) {
     // Anchor to the center of the vertical HUD, using its window to avoid clipping.
     UIWindow *window = host.window;
     if (!window) return;
-    CGRect hud = [host convertRect:host.bounds toView:window];
-    CGRect visible = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
-    CGFloat width = MIN(44.0, CGRectGetWidth(hud)), height = 18.0;
+    UIView *bar = nil;
+    CGFloat score = -CGFLOAT_MAX;
+    VPFindBar(host, window, &bar, &score);
+    if (!bar) {
+        [label removeFromSuperview];
+        return;
+    }
+    CGRect hud = [bar convertRect:bar.bounds toView:window];
+    CGRect visible = window.bounds;
+    CGFloat width = MIN(44.0, CGRectGetWidth(hud) - 2.0), height = 18.0;
     if (width <= 0) return;
     label.adjustsFontSizeToFitWidth = YES;
     label.minimumScaleFactor = 0.65;
@@ -116,7 +142,7 @@ static void VPInstall(void) {
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta5 loaded");
+    NSLog(@"[VolumePercent] beta6 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
