@@ -144,70 +144,83 @@ static void VPInstall(void) {
 }
 
 
-// iOS 17.0 trace confirms both relative and absolute hardware paths.
+// Use the native absolute setter for the traced hardware paths.
+// Keep the native volume HUD and category handling. No audio safety overrides.
 @interface SBVolumeControl : NSObject
 - (float)_effectiveVolume;
+- (void)setActiveCategoryVolume:(float)value;
 @end
 
 static __thread int VPDirection;
-static __thread unsigned VPRelativeDepth;
-static __thread unsigned VPButtonDepth;
-static int VPPendingDirection = 0;
-static CFTimeInterval VPPendingUntil = 0;
-
+static __thread BOOL VPInsideSetter;
+static int VPPendingDirection;
+static CFTimeInterval VPPendingUntil;
 static float VPClamp(float v) { return fminf(1.f, fmaxf(0.f, v)); }
 
-%group VPButtonSteps
+static void VPLog(NSString *message) {
+    static unsigned count = 0;
+    @synchronized ([NSProcessInfo processInfo]) {
+        if (count++ >= 300) return;
+        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:@"/var/mobile/Media/VolumePercent-beta14.txt"];
+        if (file) {
+            [file seekToEndOfFile];
+            [file writeData:[[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
+            [file closeFile];
+        }
+    }
+}
+
+%group VPButtons
 %hook SBVolumeHardwareButtonActions
 - (void)volumeIncreasePressDownWithModifiers:(long long)modifiers {
-    int prior = VPDirection;
-    VPDirection = 1;
-    VPButtonDepth++;
-    VPPendingDirection = 1;
-    VPPendingUntil = CACurrentMediaTime() + 0.4;
+    int previous = VPDirection;
+    VPDirection = VPPendingDirection = 1;
+    VPPendingUntil = CACurrentMediaTime() + 1.0;
     %orig;
-    VPButtonDepth--;
-    VPDirection = prior;
+    VPDirection = previous;
 }
 - (void)volumeDecreasePressDownWithModifiers:(long long)modifiers {
-    int prior = VPDirection;
-    VPDirection = -1;
-    VPButtonDepth++;
-    VPPendingDirection = -1;
-    VPPendingUntil = CACurrentMediaTime() + 0.4;
+    int previous = VPDirection;
+    VPDirection = VPPendingDirection = -1;
+    VPPendingUntil = CACurrentMediaTime() + 1.0;
     %orig;
-    VPButtonDepth--;
-    VPDirection = prior;
+    VPDirection = previous;
 }
 %end
 %end
 
-%group VPVolumeSteps
+%group VPAbsolute
 %hook SBVolumeControl
 - (void)changeVolumeByDelta:(float)delta {
-    BOOL standard = isfinite(delta) && fabsf(fabsf(delta) - 0.0625f) < 0.001f;
-    if (standard) {
+    float current = [self _effectiveVolume];
+    if (isfinite(current) && fabsf(fabsf(delta) - 0.0625f) < 0.001f &&
+        (VPDirection || (VPPendingDirection && CACurrentMediaTime() <= VPPendingUntil))) {
+        float target = VPClamp(current + copysignf(0.05f, delta));
         VPPendingDirection = 0;
-        VPRelativeDepth++;
-        %orig(copysignf(0.05f, delta));
-        VPRelativeDepth--;
+        VPInsideSetter = YES;
+        VPLog([NSString stringWithFormat:@"relative %.4f target %.4f", current, target]);
+        [self setActiveCategoryVolume:target];
+        VPInsideSetter = NO;
     } else {
         %orig;
     }
 }
 - (void)setActiveCategoryVolume:(float)value {
     float current = [self _effectiveVolume];
-    int direction = VPButtonDepth ? VPDirection : (CACurrentMediaTime() <= VPPendingUntil ? VPPendingDirection : 0);
+    int direction = VPPendingDirection && CACurrentMediaTime() <= VPPendingUntil ? VPPendingDirection : 0;
     float diff = value - current;
-    if (!VPRelativeDepth && direction && isfinite(current) && isfinite(value) &&
+    float target = value;
+    if (!VPInsideSetter && direction && isfinite(current) && isfinite(value) &&
         diff * direction > 0.0001f && fabsf(diff) <= 0.075f) {
-        value = VPClamp(current + direction * 0.05f);
+        target = VPClamp(current + direction * 0.05f);
         VPPendingDirection = 0;
     }
-    %orig(value);
+    VPLog([NSString stringWithFormat:@"setter current %.4f input %.4f target %.4f dir %d", current, value, target, direction]);
+    %orig(target);
 }
 - (void)_updateEffectiveVolume:(float)value {
     if (isfinite(value)) VPLastEffective = VPClamp(value);
+    VPLog([NSString stringWithFormat:@"effective %.4f", value]);
     %orig;
 }
 - (void)_presentVolumeHUDWithVolume:(float)value {
@@ -229,27 +242,27 @@ static BOOL VPMethod(Class cls, SEL sel, char ret, char arg) {
     }
     return YES;
 }
-
 static void VPInstallSteps(void) {
     static BOOL installed = NO;
     if (installed) return;
-    Class control = NSClassFromString(@"SBVolumeControl");
-    Class buttons = NSClassFromString(@"SBVolumeHardwareButtonActions");
-    if (!VPMethod(control, @selector(_effectiveVolume), 'f', 0) ||
-        !VPMethod(control, @selector(changeVolumeByDelta:), 'v', 'f') ||
-        !VPMethod(control, @selector(setActiveCategoryVolume:), 'v', 'f') ||
-        !VPMethod(control, @selector(_updateEffectiveVolume:), 'v', 'f') ||
-        !VPMethod(control, @selector(_presentVolumeHUDWithVolume:), 'v', 'f') ||
-        !VPMethod(buttons, @selector(volumeIncreasePressDownWithModifiers:), 'v', 'q') ||
-        !VPMethod(buttons, @selector(volumeDecreasePressDownWithModifiers:), 'v', 'q')) return;
-    %init(VPVolumeSteps);
-    %init(VPButtonSteps);
+    Class c = NSClassFromString(@"SBVolumeControl");
+    Class b = NSClassFromString(@"SBVolumeHardwareButtonActions");
+    if (!VPMethod(c, @selector(_effectiveVolume), 'f', 0) ||
+        !VPMethod(c, @selector(changeVolumeByDelta:), 'v', 'f') ||
+        !VPMethod(c, @selector(setActiveCategoryVolume:), 'v', 'f') ||
+        !VPMethod(c, @selector(_updateEffectiveVolume:), 'v', 'f') ||
+        !VPMethod(c, @selector(_presentVolumeHUDWithVolume:), 'v', 'f') ||
+        !VPMethod(b, @selector(volumeIncreasePressDownWithModifiers:), 'v', 'q') ||
+        !VPMethod(b, @selector(volumeDecreasePressDownWithModifiers:), 'v', 'q')) { VPLog(@"hook signature mismatch"); return; }
+    %init(VPAbsolute);
+    %init(VPButtons);
     installed = YES;
+    VPLog(@"hooks installed");
 }
-
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [@"VolumePercent beta14\n" writeToFile:@"/var/mobile/Media/VolumePercent-beta14.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         VPInstall();
         VPInstallSteps();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
