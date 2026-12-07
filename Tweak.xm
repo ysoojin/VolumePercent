@@ -20,8 +20,8 @@ static void VPRefresh(UIViewController *controller) {
         label.userInteractionEnabled = NO;
         label.textAlignment = NSTextAlignmentCenter;
         label.font = [UIFont monospacedDigitSystemFontOfSize:11 weight:UIFontWeightSemibold];
-        label.textColor = UIColor.whiteColor;
-        label.backgroundColor = [UIColor colorWithWhite:0 alpha:0.65];
+        label.textColor = UIColor.blackColor;
+        label.backgroundColor = [UIColor colorWithWhite:1 alpha:0.85];
         label.layer.cornerRadius = 7;
         label.clipsToBounds = YES;
         objc_setAssociatedObject(controller, &VPLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -92,7 +92,7 @@ static void VPInstall(void) {
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta2 loaded");
+    NSLog(@"[VolumePercent] beta3 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
