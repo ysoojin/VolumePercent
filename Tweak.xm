@@ -4,12 +4,14 @@
 #import <math.h>
 
 static char VPLabelKey;
+static char VPValueKey;
 
 static void VPRefresh(UIViewController *controller) {
-    if (!controller.isViewLoaded || !controller.view.window) return;
+    if (!controller.isViewLoaded) return;
     UIView *host = controller.view;
     if (CGRectIsEmpty(host.bounds)) return;
-    float volume = [AVAudioSession sharedInstance].outputVolume;
+    NSNumber *actual = objc_getAssociatedObject(controller, &VPValueKey);
+    float volume = actual ? actual.floatValue : [AVAudioSession sharedInstance].outputVolume;
     if (!isfinite(volume)) return;
     NSInteger percent = lroundf(fminf(1.f, fmaxf(0.f, volume)) * 100.f);
     UILabel *label = objc_getAssociatedObject(controller, &VPLabelKey);
@@ -29,6 +31,8 @@ static void VPRefresh(UIViewController *controller) {
     label.frame = CGRectMake(CGRectGetMidX(host.bounds) - width / 2, CGRectGetMinY(host.bounds) + 4, width, 18);
     if (label.superview != host) [host addSubview:label];
     [host bringSubviewToFront:label];
+    label.hidden = NO;
+    label.alpha = 1.0;
 }
 
 %group VolumeHUD
@@ -48,23 +52,49 @@ static void VPRefresh(UIViewController *controller) {
 %hook SBElasticVolumeViewController
 - (void)updateValue:(float)value {
     %orig;
+    objc_setAssociatedObject(self, &VPValueKey, @(value), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     VPRefresh((UIViewController *)self);
 }
 %end
 %end
 
-%ctor {
-    if (@available(iOS 17.0, *)) {
-        if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-        Class cls = NSClassFromString(@"SBElasticVolumeViewController");
-        if (!cls || ![cls isSubclassOfClass:UIViewController.class]) return;
-        %init(VolumeHUD);
-        Method method = class_getInstanceMethod(cls, @selector(updateValue:));
-        if (method && method_getNumberOfArguments(method) == 3) {
-            char arg[16] = {0}, ret[16] = {0};
-            method_getArgumentType(method, 2, arg, sizeof(arg));
-            method_getReturnType(method, ret, sizeof(ret));
-            if (arg[0] == 'f' && ret[0] == 'v') { %init(VolumeUpdates); }
-        }
+%group DoubleUpdates
+%hook SBElasticVolumeViewController
+- (void)updateValue:(double)value {
+    %orig;
+    objc_setAssociatedObject(self, &VPValueKey, @(value), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    VPRefresh((UIViewController *)self);
+}
+%end
+%end
+
+static void VPInstall(void) {
+    static BOOL installed = NO;
+    if (installed) return;
+    Class cls = NSClassFromString(@"SBElasticVolumeViewController");
+    if (!cls || ![cls isSubclassOfClass:UIViewController.class]) {
+        NSLog(@"[VolumePercent] HUD class unavailable");
+        return;
     }
+    installed = YES;
+    %init(VolumeHUD);
+    Method method = class_getInstanceMethod(cls, @selector(updateValue:));
+    if (method && method_getNumberOfArguments(method) == 3) {
+        char arg[16] = {0}, ret[16] = {0};
+        method_getArgumentType(method, 2, arg, sizeof(arg));
+        method_getReturnType(method, ret, sizeof(ret));
+        NSLog(@"[VolumePercent] updateValue type %s -> %s", arg, ret);
+        if (arg[0] == 'f' && ret[0] == 'v') { %init(VolumeUpdates); }
+        else if (arg[0] == 'd' && ret[0] == 'v') { %init(DoubleUpdates); }
+    }
+    NSLog(@"[VolumePercent] HUD hooks installed");
+}
+
+%ctor {
+    if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
+    NSLog(@"[VolumePercent] beta2 loaded");
+    dispatch_async(dispatch_get_main_queue(), ^{
+        VPInstall();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
+    });
 }
