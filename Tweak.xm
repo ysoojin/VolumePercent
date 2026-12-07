@@ -141,143 +141,46 @@ static void VPInstall(void) {
 }
 
 
-%group VPDelta0f
-%hook SBVolumeControl
-- (float)volumeStepUp {
-    float original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
-}
-%end
-%end
+#import <stdlib.h>
 
-%group VPDelta0d
-%hook SBVolumeControl
-- (double)volumeStepUp {
-    double original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta1f
-%hook SBVolumeControl
-- (float)volumeStepDown {
-    float original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta1d
-%hook SBVolumeControl
-- (double)volumeStepDown {
-    double original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta2f
-%hook SBVolumeControl
-- (float)_volumeStepUp:(BOOL)flag {
-    float original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta2d
-%hook SBVolumeControl
-- (double)_volumeStepUp:(BOOL)flag {
-    double original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta3f
-%hook SBVolumeControl
-- (float)_volumeStepDown:(BOOL)flag {
-    float original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (float)copysign(0.05, original) : original;
-}
-%end
-%end
-
-%group VPDelta3d
-%hook SBVolumeControl
-- (double)_volumeStepDown:(BOOL)flag {
-    double original = %orig;
-    return isfinite(original) && fabs(original) > 0.00001 ? (double)copysign(0.05, original) : original;
-}
-%end
-%end
-
-static BOOL VPMatchStep(Class cls, SEL sel, char result, BOOL hasArg) {
-    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
-    if (!m || method_getNumberOfArguments(m) != (hasArg ? 3 : 2)) return NO;
-    char type[16] = {0};
-    method_getReturnType(m, type, sizeof(type));
-    if (type[0] != result) return NO;
-    if (hasArg) {
-        method_getArgumentType(m, 2, type, sizeof(type));
-        if (type[0] != 'B' && type[0] != 'c') return NO;
+// Read-only runtime diagnostics; no user data or audio is collected.
+static void VPWriteDiagnostics(void) {
+    NSMutableString *report = [NSMutableString stringWithFormat:@"VolumePercent beta10\nOS: %@\n", NSProcessInfo.processInfo.operatingSystemVersionString];
+    unsigned int count = 0;
+    Class *classes = objc_copyClassList(&count);
+    for (unsigned int i = 0; i < count; i++) {
+        Class cls = classes[i];
+        NSString *name = NSStringFromClass(cls);
+        NSString *lower = name.lowercaseString;
+        if (![lower containsString:@"volume"] && ![lower containsString:@"mediacontroller"]) continue;
+        [report appendFormat:@"\nClass %@\n", name];
+        for (int kind = 0; kind < 2; kind++) {
+            unsigned int n = 0;
+            Method *methods = class_copyMethodList(kind ? object_getClass(cls) : cls, &n);
+            for (unsigned int j = 0; j < n; j++) {
+                NSString *selector = NSStringFromSelector(method_getName(methods[j]));
+                NSString *key = selector.lowercaseString;
+                if (![key containsString:@"volume"] && ![key containsString:@"step"] && ![key containsString:@"button"] && ![key containsString:@"increment"] && ![key containsString:@"decrement"] && ![key containsString:@"change"]) continue;
+                [report appendFormat:@"%c %@ %s\n", kind ? '+' : '-', selector, method_getTypeEncoding(methods[j]) ?: ""];
+            }
+            free(methods);
+        }
     }
-    return YES;
-}
-
-static void VPInstallSteps(void) {
-    static BOOL done[4] = {NO};
-    Class cls = NSClassFromString(@"SBVolumeControl");
-    if (!done[0] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepUp"), 'f', NO)) {
-        %init(VPDelta0f);
-        done[0] = YES;
-        NSLog(@"[VolumePercent] hooked volumeStepUp (f)");
-    }
-    if (!done[0] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepUp"), 'd', NO)) {
-        %init(VPDelta0d);
-        done[0] = YES;
-        NSLog(@"[VolumePercent] hooked volumeStepUp (d)");
-    }
-    if (!done[1] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepDown"), 'f', NO)) {
-        %init(VPDelta1f);
-        done[1] = YES;
-        NSLog(@"[VolumePercent] hooked volumeStepDown (f)");
-    }
-    if (!done[1] && VPMatchStep(cls, NSSelectorFromString(@"volumeStepDown"), 'd', NO)) {
-        %init(VPDelta1d);
-        done[1] = YES;
-        NSLog(@"[VolumePercent] hooked volumeStepDown (d)");
-    }
-    if (!done[2] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepUp:"), 'f', YES)) {
-        %init(VPDelta2f);
-        done[2] = YES;
-        NSLog(@"[VolumePercent] hooked _volumeStepUp: (f)");
-    }
-    if (!done[2] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepUp:"), 'd', YES)) {
-        %init(VPDelta2d);
-        done[2] = YES;
-        NSLog(@"[VolumePercent] hooked _volumeStepUp: (d)");
-    }
-    if (!done[3] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepDown:"), 'f', YES)) {
-        %init(VPDelta3f);
-        done[3] = YES;
-        NSLog(@"[VolumePercent] hooked _volumeStepDown: (f)");
-    }
-    if (!done[3] && VPMatchStep(cls, NSSelectorFromString(@"_volumeStepDown:"), 'd', YES)) {
-        %init(VPDelta3d);
-        done[3] = YES;
-        NSLog(@"[VolumePercent] hooked _volumeStepDown: (d)");
-    }
-    NSLog(@"[VolumePercent] step hooks: %d %d %d %d", done[0], done[1], done[2], done[3]);
+    free(classes);
+    NSError *error = nil;
+    NSString *path = @"/var/mobile/Media/VolumePercent-debug.txt";
+    BOOL ok = [report writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error];
+    NSLog(@"[VolumePercent] diagnostic file: %@ (%@)", ok ? path : @"failed", error);
 }
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta9 loaded");
+    NSLog(@"[VolumePercent] beta10 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
-        VPInstallSteps();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            VPInstall();
+            VPWriteDiagnostics();
+        });
     });
 }
