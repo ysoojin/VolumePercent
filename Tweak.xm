@@ -126,7 +126,6 @@ static void VPInstall(void) {
     if (installed) return;
     Class cls = NSClassFromString(@"SBElasticVolumeViewController");
     if (!cls || ![cls isSubclassOfClass:UIViewController.class]) {
-        NSLog(@"[VolumePercent] HUD class unavailable");
         return;
     }
     installed = YES;
@@ -136,11 +135,9 @@ static void VPInstall(void) {
         char arg[16] = {0}, ret[16] = {0};
         method_getArgumentType(method, 2, arg, sizeof(arg));
         method_getReturnType(method, ret, sizeof(ret));
-        NSLog(@"[VolumePercent] updateValue type %s -> %s", arg, ret);
         if (arg[0] == 'f' && ret[0] == 'v') { %init(VolumeUpdates); }
         else if (arg[0] == 'd' && ret[0] == 'v') { %init(DoubleUpdates); }
     }
-    NSLog(@"[VolumePercent] HUD hooks installed");
 }
 
 
@@ -156,19 +153,6 @@ static __thread BOOL VPInsideSetter;
 static int VPPendingDirection;
 static CFTimeInterval VPPendingUntil;
 static float VPClamp(float v) { return fminf(1.f, fmaxf(0.f, v)); }
-
-static void VPLog(NSString *message) {
-    static unsigned count = 0;
-    @synchronized ([NSProcessInfo processInfo]) {
-        if (count++ >= 300) return;
-        NSFileHandle *file = [NSFileHandle fileHandleForWritingAtPath:@"/var/mobile/Media/VolumePercent-beta15.txt"];
-        if (file) {
-            [file seekToEndOfFile];
-            [file writeData:[[message stringByAppendingString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding]];
-            [file closeFile];
-        }
-    }
-}
 
 %group VPButtons
 %hook SBVolumeHardwareButtonActions
@@ -198,7 +182,6 @@ static void VPLog(NSString *message) {
         float target = VPClamp(current + copysignf(0.05f, delta));
         VPPendingDirection = 0;
         VPInsideSetter = YES;
-        VPLog([NSString stringWithFormat:@"relative %.4f target %.4f", current, target]);
         [self setActiveCategoryVolume:target];
         VPInsideSetter = NO;
     } else {
@@ -215,12 +198,10 @@ static void VPLog(NSString *message) {
         target = VPClamp(current + direction * 0.05f);
         VPPendingDirection = 0;
     }
-    VPLog([NSString stringWithFormat:@"setter current %.4f input %.4f target %.4f dir %d", current, value, target, direction]);
     %orig(target);
 }
 - (void)_updateEffectiveVolume:(float)value {
     if (isfinite(value)) VPLastEffective = VPClamp(value);
-    VPLog([NSString stringWithFormat:@"effective %.4f", value]);
     %orig;
 }
 - (void)_presentVolumeHUDWithVolume:(float)value {
@@ -253,16 +234,14 @@ static void VPInstallSteps(void) {
         !VPMethod(c, @selector(_updateEffectiveVolume:), 'v', 'f') ||
         !VPMethod(c, @selector(_presentVolumeHUDWithVolume:), 'v', 'f') ||
         !VPMethod(b, @selector(volumeIncreasePressDownWithModifiers:), 'v', 'q') ||
-        !VPMethod(b, @selector(volumeDecreasePressDownWithModifiers:), 'v', 'q')) { VPLog(@"hook signature mismatch"); return; }
+        !VPMethod(b, @selector(volumeDecreasePressDownWithModifiers:), 'v', 'q')) { return; }
     %init(VPAbsolute);
     %init(VPButtons);
     installed = YES;
-    VPLog(@"hooks installed");
 }
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-        [@"VolumePercent beta15\n" writeToFile:@"/var/mobile/Media/VolumePercent-beta15.txt" atomically:YES encoding:NSUTF8StringEncoding error:NULL];
         VPInstall();
         VPInstallSteps();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
