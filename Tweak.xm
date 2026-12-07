@@ -27,10 +27,21 @@ static void VPRefresh(UIViewController *controller) {
         objc_setAssociatedObject(controller, &VPLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     label.text = [NSString stringWithFormat:@"%ld%%", (long)percent];
-    CGFloat width = MIN(44, CGRectGetWidth(host.bounds));
-    label.frame = CGRectMake(CGRectGetMidX(host.bounds) - width / 2, CGRectGetMinY(host.bounds) + 4, width, 18);
-    if (label.superview != host) [host addSubview:label];
-    [host bringSubviewToFront:label];
+    // Anchor to the left of the vertical HUD, using its window to avoid clipping.
+    UIWindow *window = host.window;
+    if (!window) return;
+    CGRect hud = [host convertRect:host.bounds toView:window];
+    CGRect visible = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
+    CGFloat width = 44.0, height = 18.0, gap = 5.0;
+    if (CGRectGetWidth(visible) < width || CGRectGetHeight(visible) < height) return;
+    CGFloat x = CGRectGetMinX(hud) - width - gap;
+    // The HUD can be flush with the screen edge; keep the text on-screen.
+    x = MAX(CGRectGetMinX(visible), MIN(x, CGRectGetMaxX(visible) - width));
+    CGFloat y = CGRectGetMidY(hud) - height / 2.0;
+    y = MAX(CGRectGetMinY(visible), MIN(y, CGRectGetMaxY(visible) - height));
+    label.frame = CGRectMake(x, y, width, height);
+    if (label.superview != window) [window addSubview:label];
+    [window bringSubviewToFront:label];
     label.hidden = NO;
     label.alpha = 1.0;
 }
@@ -44,6 +55,16 @@ static void VPRefresh(UIViewController *controller) {
 - (void)viewDidAppear:(BOOL)animated {
     %orig;
     VPRefresh((UIViewController *)self);
+}
+- (void)viewWillDisappear:(BOOL)animated {
+    UILabel *label = objc_getAssociatedObject(self, &VPLabelKey);
+    [label removeFromSuperview];
+    %orig;
+}
+- (void)viewDidDisappear:(BOOL)animated {
+    %orig;
+    UILabel *label = objc_getAssociatedObject(self, &VPLabelKey);
+    [label removeFromSuperview];
 }
 %end
 %end
@@ -92,7 +113,7 @@ static void VPInstall(void) {
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta3 loaded");
+    NSLog(@"[VolumePercent] beta4 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
