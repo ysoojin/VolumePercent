@@ -143,44 +143,74 @@ static void VPInstall(void) {
 
 #import <stdlib.h>
 
-// Read-only runtime diagnostics; no user data or audio is collected.
-static void VPWriteDiagnostics(void) {
-    NSMutableString *report = [NSMutableString stringWithFormat:@"VolumePercent beta10\nOS: %@\n", NSProcessInfo.processInfo.operatingSystemVersionString];
-    unsigned int count = 0;
-    Class *classes = objc_copyClassList(&count);
-    for (unsigned int i = 0; i < count; i++) {
-        Class cls = classes[i];
-        NSString *name = NSStringFromClass(cls);
-        NSString *lower = name.lowercaseString;
-        if (![lower containsString:@"volume"] && ![lower containsString:@"mediacontroller"]) continue;
-        [report appendFormat:@"\nClass %@\n", name];
-        for (int kind = 0; kind < 2; kind++) {
-            unsigned int n = 0;
-            Method *methods = class_copyMethodList(kind ? object_getClass(cls) : cls, &n);
-            for (unsigned int j = 0; j < n; j++) {
-                NSString *selector = NSStringFromSelector(method_getName(methods[j]));
-                NSString *key = selector.lowercaseString;
-                if (![key containsString:@"volume"] && ![key containsString:@"step"] && ![key containsString:@"button"] && ![key containsString:@"increment"] && ![key containsString:@"decrement"] && ![key containsString:@"change"]) continue;
-                [report appendFormat:@"%c %@ %s\n", kind ? '+' : '-', selector, method_getTypeEncoding(methods[j]) ?: ""];
-            }
-            free(methods);
-        }
+// Runtime-confirmed delta methods from iOS 17.0 (21A329).
+// Keep native volume routing and limits. Normalize only normal single-step deltas.
+static BOOL VPIsStandardStep(double delta) {
+    double a = fabs(delta);
+    return isfinite(delta) && a >= 0.055 && a <= 0.07;
+}
+
+%group SBDelta
+%hook SBVolumeControl
+- (void)changeVolumeByDelta:(float)delta {
+    float adjusted = VPIsStandardStep(delta) ? copysignf(0.05f, delta) : delta;
+    %orig(adjusted);
+    NSLog(@"[VolumePercent] SB delta %.4f -> %.4f", delta, adjusted);
+}
+%end
+%end
+
+%group MRUDelta
+%hook MRUHardwareVolumeDataSource
+- (void)changeVolumeBy:(double)delta {
+    double adjusted = VPIsStandardStep(delta) ? copysign(0.05, delta) : delta;
+    %orig(adjusted);
+    NSLog(@"[VolumePercent] MRU delta %.4f -> %.4f", delta, adjusted);
+}
+%end
+%end
+
+%group MPDelta
+%hook MPVolumeHardwareButtonController
+- (void)_changeVolumeBy:(double)delta {
+    double adjusted = VPIsStandardStep(delta) ? copysign(0.05, delta) : delta;
+    %orig(adjusted);
+    NSLog(@"[VolumePercent] MP delta %.4f -> %.4f", delta, adjusted);
+}
+%end
+%end
+
+static BOOL VPValidDelta(Class cls, SEL sel, char expected) {
+    Method m = cls ? class_getInstanceMethod(cls, sel) : NULL;
+    if (!m || method_getNumberOfArguments(m) != 3) return NO;
+    char arg[16] = {0}, ret[16] = {0};
+    method_getArgumentType(m, 2, arg, sizeof(arg));
+    method_getReturnType(m, ret, sizeof(ret));
+    return arg[0] == expected && ret[0] == 'v';
+}
+
+static void VPInstallSteps(void) {
+    static BOOL sb = NO, mru = NO, mp = NO;
+    if (!sb && VPValidDelta(NSClassFromString(@"SBVolumeControl"), @selector(changeVolumeByDelta:), 'f')) {
+        %init(SBDelta);
+        sb = YES;
     }
-    free(classes);
-    NSError *error = nil;
-    NSString *path = @"/var/mobile/Media/VolumePercent-debug.txt";
-    BOOL ok = [report writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error];
-    NSLog(@"[VolumePercent] diagnostic file: %@ (%@)", ok ? path : @"failed", error);
+    if (!mru && VPValidDelta(NSClassFromString(@"MRUHardwareVolumeDataSource"), @selector(changeVolumeBy:), 'd')) {
+        %init(MRUDelta);
+        mru = YES;
+    }
+    if (!mp && VPValidDelta(NSClassFromString(@"MPVolumeHardwareButtonController"), @selector(_changeVolumeBy:), 'd')) {
+        %init(MPDelta);
+        mp = YES;
+    }
+    NSLog(@"[VolumePercent] beta11 hooks SB=%d MRU=%d MP=%d", sb, mru, mp);
 }
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta10 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            VPInstall();
-            VPWriteDiagnostics();
-        });
+        VPInstallSteps();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); VPInstallSteps(); });
     });
 }
