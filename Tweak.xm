@@ -27,14 +27,17 @@ static void VPRefresh(UIViewController *controller) {
         objc_setAssociatedObject(controller, &VPLabelKey, label, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     }
     label.text = [NSString stringWithFormat:@"%ld%%", (long)percent];
-    // Anchor to the left of the vertical HUD, using its window to avoid clipping.
+    // Anchor to the center of the vertical HUD, using its window to avoid clipping.
     UIWindow *window = host.window;
     if (!window) return;
     CGRect hud = [host convertRect:host.bounds toView:window];
     CGRect visible = UIEdgeInsetsInsetRect(window.bounds, window.safeAreaInsets);
-    CGFloat width = 44.0, height = 18.0, gap = 5.0;
+    CGFloat width = MIN(44.0, CGRectGetWidth(hud)), height = 18.0;
+    if (width <= 0) return;
+    label.adjustsFontSizeToFitWidth = YES;
+    label.minimumScaleFactor = 0.65;
     if (CGRectGetWidth(visible) < width || CGRectGetHeight(visible) < height) return;
-    CGFloat x = CGRectGetMinX(hud) - width - gap;
+    CGFloat x = CGRectGetMidX(hud) - width / 2.0;
     // The HUD can be flush with the screen edge; keep the text on-screen.
     x = MAX(CGRectGetMinX(visible), MIN(x, CGRectGetMaxX(visible) - width));
     CGFloat y = CGRectGetMidY(hud) - height / 2.0;
@@ -113,7 +116,7 @@ static void VPInstall(void) {
 
 %ctor {
     if (NSProcessInfo.processInfo.operatingSystemVersion.majorVersion != 17) return;
-    NSLog(@"[VolumePercent] beta4 loaded");
+    NSLog(@"[VolumePercent] beta5 loaded");
     dispatch_async(dispatch_get_main_queue(), ^{
         VPInstall();
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ VPInstall(); });
