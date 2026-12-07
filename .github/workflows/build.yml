@@ -37,10 +37,12 @@ jobs:
           version=$(awk '/^Version: / {print $2; exit}' control)
           test -n "$version"
           tag="v${version/\~/-}"
-          args=()
-          if [[ "$version" == *~* ]]; then args+=(--prerelease); fi
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Release $tag already exists; bump the package version to publish a new release."
           else
-            gh release create "$tag" packages/*.deb --target "$GITHUB_SHA" --title "VolumePercent $version" --generate-notes "${args[@]}"
+            if [[ "$version" == *~* ]]; then
+              gh release create "$tag" packages/*.deb --target "$GITHUB_SHA" --title "VolumePercent $version" --generate-notes --prerelease
+            else
+              gh release create "$tag" packages/*.deb --target "$GITHUB_SHA" --title "VolumePercent $version" --generate-notes --latest
+            fi
           fi
